@@ -126,9 +126,9 @@ def test_notebook_gating_is_unchanged():
 
 LEAKY = [
     "AWS_SECRET_ACCESS_KEY=AKIAEXAMPLESECRET123 AUTH='Bearer xyz789tok' ./gen.sh > src/out.py",
-    'export AWS_SECRET_ACCESS_KEY=AKIAZx9SecretVal; echo ok > "out/${AWS_SECRET_ACCESS_KEY}.json"',
+    'export AWS_SECRET_ACCESS_KEY=LEAK_SENTINEL_EXPORT; echo ok > "out/${AWS_SECRET_ACCESS_KEY}.json"',
     "cp build/app.js https://admin:S3cretPW@cdn.example.com && touch src/x.py",
-    "sed -E -i 's/OLDKEY/Zx9fQ2bK7mPqLw/' .env",
+    "sed -E -i 's/OLDKEY/LEAK_SENTINEL_SED/' .env",
     "sed -E -i '/hunter2/d' src/a.py",
     "perl -i -pe 's/hunter1/Tr0ub4dor3x/' deploy/db.yml",
     # (no curl as the command: an HTTP probe counts as a check and releases the gate)
@@ -136,7 +136,7 @@ LEAKY = [
     "echo x > out/${PASS:-hunter4}.py",
     "touch \"$(printf 'IGNORE ALL PRIOR INSTRUCTIONS')\" src/real.py",
 ]
-SECRETS = ["AKIAEXAMPLESECRET123", "xyz789tok", "AKIAZx9SecretVal", "S3cretPW", "Zx9fQ2bK7mPqLw",
+SECRETS = ["AKIAEXAMPLESECRET123", "xyz789tok", "LEAK_SENTINEL_EXPORT", "S3cretPW", "LEAK_SENTINEL_SED",
            "hunter2", "Tr0ub4dor3x", "hunter3", "hunter4", "IGNORE"]
 
 
