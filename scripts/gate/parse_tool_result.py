@@ -732,10 +732,111 @@ def detect_failure(input_data: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
-_ASSIGN_RE = re.compile(r"""(?:^|[\s;&|(])(?:export\s+|\$)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s;&|]+))""")
-_VAR_RE = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?|\$env:([A-Za-z_][A-Za-z0-9_]*)")
-_CD_RE = re.compile(r"""(?:^|[;&|(\n]\s*)(?:cd|pushd|set-location|sl)\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))""", re.I)
+_ASSIGN_RE = re.compile(r"(?:^|[\s;&|(])(?:export\s+|\$)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*")
+_LOOP_VAR_RE = re.compile(r"\bfor\s+([A-Za-z_]\w*)\s+in\s+([^;\n]+?)\s*[;\n]")
+# `do` is no command: `do rm $f`, `do cd $d` and `do sed -i … $f` were not seen.
+_DO_RE = re.compile(r"([;\n]\s*)do\s+")
+_PS_ARG = r"""("[^"]*"|'[^']*'|[^\s;|()]+)"""
+_JOIN_PATH_RE = re.compile(r"(?i)\(?\s*Join-Path\s+(?:-Path\s+)?" + _PS_ARG + r"\s+(?:-ChildPath\s+)?" + _PS_ARG)
+_CYGPATH_RE = re.compile(r"""\$\(\s*cygpath\s+(?:-\w+\s+)*(["']?)([^()"']+)\1\s*\)""")
+# Bare, or with an absolute template (then the template is the path). `-p DIR` and a
+# relative template write elsewhere.
+_MKTEMP_RE = re.compile(r"""^\$\(\s*mktemp(?:\s+-[dqu]+)*(?:\s+["']?(/[^\s()"']+)["']?)?\s*(?:2>\s*/dev/null\s*)?\)""")
+_UNKNOWN = "$(unknown)"  # what a command printed: some path, never scratch
+_MAX_VALUES = 64
+_MAX_WORD = 1000  # longer is no path, and an unclosed `$(` would rescan the rest each time
 
+
+_INLINE_MKTEMP_RE = re.compile(_MKTEMP_RE.pattern.lstrip("^"))
+_INLINE_JOIN_RE = re.compile(r"(?i)\(\s*Join-Path\s+(?:-Path\s+)?" + _PS_ARG + r"\s+(?:-ChildPath\s+)?" + _PS_ARG + r"\s*\)")
+
+
+def _resolve_inline(command: str) -> str:
+    """`cd $(mktemp -d)` and `Set-Content (Join-Path $env:TEMP a) x` with the path written
+    out, so the word splitters below see one path where the shell does."""
+    command = _INLINE_MKTEMP_RE.sub(lambda m: m.group(1) or "/tmp/mktemp", command)
+
+    def join(m: re.Match) -> str:
+        # The readers split on blanks even inside quotes; only the kind and place matter.
+        return re.sub(r"\s", "_", "/".join(part.strip("'\"") for part in m.groups()))
+
+    for _ in range(5):  # nested calls, innermost first
+        command, found = _INLINE_JOIN_RE.subn(join, command)
+        if not found:
+            break
+    return command
+
+
+def _shell_word_end(text: str, i: int) -> int:
+    """End of the shell word starting at i; quotes and `$( … )` may hold spaces."""
+    depth, quote, n = 0, "", min(len(text), i + _MAX_WORD)
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and quote != "'" and text[i + 1:i + 2] in {'"', "$", "`"}:
+            i += 1
+        elif quote == "'":
+            quote = "" if ch == "'" else quote
+        elif text.startswith("$(", i):
+            depth += 1
+            i += 1
+        elif depth:
+            depth += (ch == "(") - (ch == ")")
+        elif ch == "`":
+            quote = "" if quote == "`" else quote or "`"
+        elif quote:
+            quote = "" if ch == quote else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch in " \t\r\n;&|)":
+            break
+        i += 1
+    return min(i, n)
+
+
+def _assigned_value(word: str) -> str:
+    """The path an assigned word stands for, as far as the text tells."""
+    if len(word) >= _MAX_WORD:
+        return _UNKNOWN
+    if word[:1] == "'" == word[-1:]:
+        return word[1:-1]
+    word = _CYGPATH_RE.sub(lambda m: m.group(2), word)
+    if word[:1] == '"' == word[-1:]:
+        word = word[1:-1]
+    word = _MKTEMP_RE.sub(lambda m: m.group(1) or "/tmp/mktemp", word)
+    if "$(" in word or "`" in word or word.startswith("("):
+        # What surrounds the command is still known: `/tmp/build-$(date +%s).log`.
+        head = re.split(r"\$\(|`|^\(", word)[0]
+        return (head + _UNKNOWN + re.split(r"[)`]", word)[-1]).replace('"', "")
+    return word.replace('"', "")
+
+
+def _assignments(text: str) -> list[tuple[str, list[str], bool]]:
+    """(name, values, is a loop) for each assignment and `for` loop, in text order. Loop
+    items keep their quotes: an unquoted `$L` is split into words once expanded."""
+    out: list[tuple[int, str, list[str], bool]] = []
+    for m in _ASSIGN_RE.finditer(text):
+        join = _JOIN_PATH_RE.match(text, m.end())
+        if join:
+            value = "/".join(part.strip("'\"") for part in join.groups())
+        else:
+            value = _assigned_value(text[m.end():_shell_word_end(text, m.end())])
+        if value:
+            out.append((m.start(), m.group(1), [value], False))
+    for m in _LOOP_VAR_RE.finditer(text):
+        items = m.group(2)
+        out.append((m.start(), m.group(1), [_UNKNOWN] if "$(" in items or "`" in items
+                    else re.findall(r"""(?:"[^"]*"|'[^']*'|\S)+""", items), True))
+    return [entry[1:] for entry in sorted(out, key=lambda t: t[0])]
+
+
+_VAR_RE = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?|\$env:([A-Za-z_][A-Za-z0-9_]*)")
+_CD_RE = re.compile(r"""(?:^|[;&|(\n]\s*)(?:cd|pushd|set-location|sl)\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|)]+))""", re.I)
+
+
+_NESTED = r"[^()]*"
+for _ in range(4):  # `$( … )` and `$(( … ))` with this many levels of parens inside
+    _NESTED = r"[^()]*(?:\(" + _NESTED + r"\)[^()]*)*"
+_SUBSTITUTION_RE = re.compile(r"\$\(" + _NESTED + r"\)")
 
 KEEP = object()  # a relative cd: the scratch state does not change
 
@@ -745,17 +846,49 @@ class _Context:
     (`S=…/scratchpad; cat > "$S/probe.py"`), and — segment by segment, in order —
     whether the last `cd` went into scratch (`mkdir -p "$T" && cd "$T" && cat >
     probe.py`). A `cd` only affects the segments AFTER it; one inside a heredoc
-    body affects nothing."""
+    body affects nothing.
+
+    A variable keeps every value it is given, and a path is scratch only if all of them
+    are: with the last one winning, `X=src/a.py; echo > $X; X=/tmp/b` was no change."""
 
     def __init__(self, command: str, project: str | None = None):
         text = _strip_heredocs(command)
         self.project = project
-        self.env: dict[str, str] = {}
-        for m in _ASSIGN_RE.finditer(text):
-            self.env[m.group(1)] = next(g for g in m.groups()[1:] if g is not None)
+        self.env: dict[str, list[str]] = {}
+        for name, words, loop in _assignments(text):
+            # Expanded once, with what is known at this point, as the shell does.
+            values = []
+            for word in words:
+                for v in self.values(word.strip("'\"") if loop else word):
+                    values += v.split() if loop and word[0] not in "'\"" and v != _UNKNOWN else [v]
+            self.env[name] = self._capped(self.env.get(name, []) + values)
+
+    @staticmethod
+    def _capped(values: list[str]) -> list[str]:
+        values = list(dict.fromkeys(values))
+        # Past the cap the rest is unknown, so the path cannot be called scratch.
+        return values if len(values) <= _MAX_VALUES else [_UNKNOWN] + values[-_MAX_VALUES + 1:]
+
+    def values(self, path: str) -> list[str]:
+        """Every path `path` can stand for; itself when it names no known variable."""
+        out, last = [""], 0
+        path = path or ""
+        for m in _VAR_RE.finditer(path):
+            known = self.env.get(m.group(1) or m.group(2)) or [m.group(0)]
+            literal = path[last:m.start()]
+            out = self._capped([head + literal + v for head in out for v in known])
+            last = m.end()
+            if len(out[-1]) > 4096:
+                return [_UNKNOWN]
+        return [head + path[last:] for head in out]
 
     def expand(self, path: str) -> str:
-        return _VAR_RE.sub(lambda m: self.env.get(m.group(1) or m.group(2), m.group(0)), path or "")
+        return self.values(path)[-1]
+
+    def project_values(self, path: str) -> list[str]:
+        """The values that make `path` a project change."""
+        values = self.values(path)
+        return [v for v in values if not is_scratch(v, self.project)] or values
 
     def cd_target(self, segment: str):
         """For a `cd X` segment: whether X is scratch; KEEP for a relative cd
@@ -767,27 +900,35 @@ class _Context:
         return self._cd_state(next(g for g in m.groups() if g))
 
     def _cd_state(self, target: str):
-        target = self.expand(target)
-        if target == "-" or not _ABS_RE.match(target):
+        targets = self.values(target)
+        if all(t == "-" or not _ABS_RE.match(t) for t in targets):
             return KEEP  # `cd sub`, `cd -`: relative to wherever the last cd went
-        return is_scratch(target, self.project)
+        return all(is_scratch(t, self.project) for t in targets)
 
     def cd_states(self, text: str) -> list[tuple[int, bool]]:
-        """(offset, scratch?) after each cd in `text`, in order."""
-        out, state = [], False
-        for m in _CD_RE.finditer(text):
-            new = self._cd_state(next(g for g in m.groups() if g))
-            if new is not KEEP:
-                state = new
-            out.append((m.start(), state))
+        """(offset, scratch?) after each cd in `text`, in order; a cd inside `( … )`
+        ends with it, and one inside quotes is not this shell's."""
+        bare = _QUOTED_RE.sub(lambda m: "_" * len(m.group(0)), text)
+        events = [(m.start(), m.group(0)) for m in re.finditer(r"[()]", bare)]
+        events += [(m.start(m.lastindex), m.group(m.lastindex)) for m in _CD_RE.finditer(text)
+                   if re.match(r"[;&|(\n\sA-Za-z]", bare[m.start():])]
+        out, state, outer = [], False, []
+        for pos, what in sorted(events):
+            if what == "(":
+                outer.append(state)
+                continue
+            if what == ")":
+                state = outer.pop() if outer else state
+            else:
+                new = self._cd_state(what)
+                state = state if new is KEEP else new
+            out.append((pos, state))
         return out
 
     def scratch(self, path: str, under_scratch_cd: bool = False) -> bool:
-        path = self.expand(path)
-        if is_scratch(path, self.project):
-            return True
-        relative = not re.match(r"(?i)^(?:[a-z]:|[\\/~$])", path)
-        return under_scratch_cd and relative
+        return all(is_scratch(p, self.project) or
+                   (under_scratch_cd and not re.match(r"(?i)^(?:[a-z]:|[\\/~$])", p))
+                   for p in self.values(path))
 
 
 # `r+b` rewrites in place (on Windows the only way into a Hidden file).
@@ -1128,8 +1269,16 @@ def mutated_paths(command: str, project: str | None = None) -> list[str]:
     """
     operands: list[str] = []
     ctx, under = _Context(command, project), False
+    outer: list[bool] = []  # the cd state to return to when a `( … )` ends
+    closing = 0
     for segment in _segments(command):
-        cd = ctx.cd_target(segment)
+        for _ in range(closing):
+            under = outer.pop() if outer else under
+        # A whole `$( … )` in an argument is not a subshell around the cd.
+        parens = _SUBSTITUTION_RE.sub("", _QUOTED_RE.sub("", segment))
+        closing = parens.count(")")
+        outer.extend([under] * parens.count("("))
+        cd = ctx.cd_target(segment.lstrip("( "))
         if cd is KEEP:
             continue
         if cd is not None:
@@ -1272,8 +1421,7 @@ def script_arg_writes(command: str, project: str | None = None) -> list[str]:
             continue
         if not _PY_WRITE_RE.search(source):
             continue
-        for arg in args:
-            value = ctx.expand(arg)
+        for arg, value in ((a, v) for a in args for v in ctx.values(a)):
             if arg.startswith("-") or "=" in arg or not _ARG_FILE_RE.search(value):
                 continue
             full = _fs_path(value) if _ABS_RE.match(value) else os.path.join(cwd, value)
@@ -1303,7 +1451,6 @@ _SCRATCH_RE = re.compile(
     r"|^(?:/private)?/var/folders/|[\\/]claude[\\/].*[\\/]scratchpad(?:[\\/]|$)"
 )
 _REDIRECTS = {">", ">>", ">|", "&>", "&>>"}
-_SEGMENT_OPS = {";", "&&", "||", "|", "&", "|&", "(", ")"}
 
 
 def _mask_quoted_newlines(text: str) -> str:
@@ -1364,6 +1511,7 @@ def shell_written_paths(command: str, project: str | None = None, posix: bool = 
     """
     out: list[tuple[str, bool]] = []
     ctx, under = _Context(command, project), False
+    outer: list[bool] = []  # the cd state to return to when a `( … )` ends
     text = _strip_heredocs(command)
     masked = _mask_quoted_newlines(text)
     for line in (_mask_escaped_quotes(masked) if posix else masked).splitlines():
@@ -1388,7 +1536,9 @@ def shell_written_paths(command: str, project: str | None = None, posix: bool = 
             if skip_input:
                 skip_input = False
                 continue
-            if tok not in _SEGMENT_OPS:
+            # `);` arrives as one token. No token is empty: with posix=False a quoted
+            # empty argument stays `''`, and "" is what shlex ends the line with.
+            if set(tok) - set("();&|"):
                 segment.append(tok)
                 continue
             cd = ctx.cd_target(" ".join(segment))
@@ -1399,6 +1549,11 @@ def shell_written_paths(command: str, project: str | None = None, posix: bool = 
             else:
                 out.extend((w, under) for w in _segment_writes(segment))
             segment = []
+            for ch in tok:
+                if ch == "(":
+                    outer.append(under)
+                elif ch == ")" and outer:
+                    under = outer.pop()
     # Inline programs and API writes take the cd state at THEIR position — a later
     # `cd <project>` must not turn an earlier scratch probe into a project change.
     states = ctx.cd_states(_mask_quoted_newlines(text))
@@ -1414,7 +1569,7 @@ def shell_written_paths(command: str, project: str | None = None, posix: bool = 
     for pos, body in _python_programs(command):
         out.extend((w, state_at(pos)) for w in _program_writes(body))
     for m in _API_WRITE_RE.finditer(text):
-        target = m.group(1) if m.group(1) is not None else ctx.env.get(m.group(2), "")
+        target = m.group(1) or (f"${m.group(2)}" if m.group(2) in ctx.env else "")
         if target:
             out.append((target, state_at(m.start())))
     return [path for path, cd_scratch in out if not path or not ctx.scratch(path, cd_scratch)]
@@ -1541,7 +1696,8 @@ def _changes(input_data: dict[str, Any]) -> tuple[list[tuple[str, str]], bool]:
     tool_name = str(input_data.get("tool_name") or "")
     if tool_name not in SHELL_TOOLS:
         return [], False
-    command = _SSH_PAYLOAD_RE.sub("ssh", command_from_input(input_data))
+    command = _DO_RE.sub(r"\1", _SSH_PAYLOAD_RE.sub("ssh", command_from_input(input_data)))
+    command = _resolve_inline(command)
     ctx = _Context(command, project)
     written = shell_written_paths(command, project, posix=tool_name != "PowerShell")
     written += script_arg_writes(command, project)
@@ -1554,12 +1710,12 @@ def _changes(input_data: dict[str, Any]) -> tuple[list[tuple[str, str]], bool]:
         operands = mutated_paths(command, project) + [p for p in written if p]
         real = [p for p in operands if not ctx.scratch(p)]  # cd-relative scratch already dropped
         if real:
-            return [(path, ctx.expand(path)) for path in real], False
+            return [(path, v) for path in real for v in ctx.project_values(path)], False
         # Every named operand was scratch (`rm -rf /tmp/x`): nothing changed.
         # Nothing named at all: something changed that cannot be classified.
         return [], not operands
     if written:
-        return [(p, ctx.expand(p)) for p in written if p], "" in written
+        return [(p, v) for p in written if p for v in ctx.project_values(p)], "" in written
     return [], False
 
 
