@@ -833,6 +833,11 @@ _VAR_RE = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?|\$env:([A-Za-z_][A-Za-z0
 _CD_RE = re.compile(r"""(?:^|[;&|(\n]\s*)(?:cd|pushd|set-location|sl)\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|)]+))""", re.I)
 
 
+_NESTED = r"[^()]*"
+for _ in range(4):  # `$( … )` and `$(( … ))` with this many levels of parens inside
+    _NESTED = r"[^()]*(?:\(" + _NESTED + r"\)[^()]*)*"
+_SUBSTITUTION_RE = re.compile(r"\$\(" + _NESTED + r"\)")
+
 KEEP = object()  # a relative cd: the scratch state does not change
 
 
@@ -1269,9 +1274,8 @@ def mutated_paths(command: str, project: str | None = None) -> list[str]:
     for segment in _segments(command):
         for _ in range(closing):
             under = outer.pop() if outer else under
-        parens, found = _QUOTED_RE.sub("", segment), 1
-        while found:  # a whole `$( … )` in an argument is not a subshell around the cd
-            parens, found = re.subn(r"\$\([^()]*\)", "", parens)
+        # A whole `$( … )` in an argument is not a subshell around the cd.
+        parens = _SUBSTITUTION_RE.sub("", _QUOTED_RE.sub("", segment))
         closing = parens.count(")")
         outer.extend([under] * parens.count("("))
         cd = ctx.cd_target(segment.lstrip("( "))

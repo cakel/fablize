@@ -67,6 +67,12 @@ for command, want in [
     ("cd /tmp/x && cd D:/work/app/$(basename $(pwd)) && rm a.py", ["code"]),
     ("cd D:/work/app && cd /tmp/x/$(echo d) && rm a.py", []),
     ("(cd /tmp/x/$(echo d) && ls); rm src/a.py", ["code"]),
+    ("cd /tmp/x/$((1+1)) && rm a.py", []),
+    ("cd /tmp/x/$(((1+1)*2)) && rm a.py", []),
+    ("cd /tmp/x && cd D:/work/app/$((1+1)) && rm a.py", ["code"]),
+    ("(cd /tmp/x/$((1+1))) && rm src/a.py", ["code"]),
+    ("cd /tmp/x/$((2*(1+1))) && rm a.py", []),
+    ("((cd /tmp/x) && rm src/a.py)", ["code"]),
     # the same without a variable
     ("cd $(mktemp -d); echo x > a.py", []),
     ('cd "$(mktemp -d)" && echo x > a.py && rm b.py', []),
