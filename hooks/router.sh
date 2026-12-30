@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# fablize UserPromptSubmit router (Claude Code hook). The logic lives in router.py
+# fablize UserPromptSubmit router, standalone. hooks.json no longer registers it:
+# gate_prompt.py calls router.py in its own process. The logic lives in router.py
 # so Kiro CLI, whose hook runner is PowerShell or cmd.exe, can run it without bash.
 # stdin: JSON {"prompt": "..."}. stdout: extra context (only when a signal matches). Always exits 0.
 # Git's usr/bin/bash.exe started by path from a PATH without Git does not add
