@@ -7,9 +7,11 @@ Ported from fable-ish. Detects (a) which files changed and their kind, and
 
 from __future__ import annotations
 
+import ast
 import os
 import re
 import shlex
+import warnings
 from typing import Any
 
 from ledger import classify_path_kind, redact, redact_path
@@ -920,8 +922,11 @@ class _Context:
                    for p in self.values(path))
 
 
+# `r+b` rewrites in place (on Windows the only way into a Hidden file).
+_PY_MODE = r"(?:[wax][bt+]*|r[bt]*\+[bt]*)"
 _PY_WRITE_RE = re.compile(
-    r"\.write_(?:text|bytes)\(|\bopen\(.*?,\s*(?:mode\s*=\s*)?['\"][wax]b?\+?['\"]|shutil\.(?:copy\w*|move)\(|"
+    r"\.write_(?:text|bytes)\(|\bopen\(.*?,\s*(?:mode\s*=\s*)?['\"]" + _PY_MODE + r"['\"]|"
+    r"\.open\(\s*(?:mode\s*=\s*)?['\"]" + _PY_MODE + r"['\"]|shutil\.(?:copy\w*|move)\(|"
     # Not `.replace("…")`: that is str.replace in nearly every read-only script.
     r"os\.(?:replace|rename)\(|\.rename\(|\.dump\([^)]*open\("
 )
@@ -974,6 +979,140 @@ def _root_is_scratch(body: str, name: str) -> bool:
     return bool(m and _ROOT_SCRATCH_EXPR.search(m.group(1)))
 
 
+def _call_name(node: ast.AST) -> str:
+    func = getattr(node, "func", None)
+    return str(getattr(func, "id", None) or getattr(func, "attr", None) or "")
+
+
+def _followed_writes(body: str) -> list[str]:
+    """Path literals one step away from a write call: the argument a helper is called
+    with (`def w(p): open(p, "w")` … `w("src/a.py")`), the names a loop walks. Opus edits
+    several files this way, and the line regexes see only a variable there. Only string
+    constants are reported; a computed path is still not guessed at."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # an invalid escape in the program is not ours
+            tree = ast.parse(body)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return []
+    parent: dict[ast.AST, ast.AST] = {}
+    assigned: dict[str, list[ast.Assign]] = {}
+    calls: dict[str, list[ast.Call]] = {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parent[child] = node
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    assigned.setdefault(target.id, []).append(node)
+        elif isinstance(node, ast.Call):
+            calls.setdefault(_call_name(node), []).append(node)
+    functions = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+    found: list[str] = []
+    seen: set[tuple[str, int]] = set()
+
+    def scope(node: ast.AST):
+        while node in parent:
+            node = parent[node]
+            if isinstance(node, functions):
+                return node
+        return tree
+
+    def passed(name: str, where):
+        """[(argument, call)] handed to parameter `name` of `where`; None if it has none."""
+        args = getattr(where, "args", None)
+        positional = [a.arg for a in args.posonlyargs + args.args] if args else []
+        if not args or name not in positional + [a.arg for a in args.kwonlyargs]:
+            return None
+        method = isinstance(parent.get(where), ast.ClassDef)
+        if method and not any(getattr(d, "id", "") == "staticmethod" for d in where.decorator_list):
+            positional = positional[1:]  # self
+        out = []
+        for call in calls.get(getattr(where, "name", ""), []):
+            if isinstance(call.func, ast.Attribute) is not method:
+                continue
+            if name in positional and positional.index(name) < len(call.args):
+                out.append((call.args[positional.index(name)], call))
+            out += [(k.value, call) for k in call.keywords if k.arg == name]
+        return out
+
+    def values(name: str, where) -> list[tuple[ast.AST, ast.AST]]:
+        """[(expression, node it is evaluated at)] for `name`: what this scope assigns and
+        what callers pass; the module's value only when it is neither."""
+        hits = assigned.get(name, [])
+        local = [(a.value, a) for a in hits if scope(a) is where]
+        given = passed(name, where)
+        if local or given is not None:
+            return local + (given or [])
+        return [(a.value, a) for a in hits if scope(a) is tree]
+
+    def rows(node: ast.AST, where) -> list[ast.AST]:
+        """The elements a loop walks; a dict gives (key, value) for .items()."""
+        items = isinstance(node, ast.Call) and _call_name(node) == "items" and isinstance(node.func, ast.Attribute)
+        if items:
+            node = node.func.value
+        out: list[ast.AST] = []
+        for source in ([v for v, _ in values(node.id, where)] if isinstance(node, ast.Name) else [node]):
+            if isinstance(source, ast.Dict):
+                pairs = [(k, v) for k, v in zip(source.keys, source.values) if k is not None]
+                out += [ast.Tuple(elts=[k, v]) for k, v in pairs] if items else [k for k, _ in pairs]
+            elif isinstance(source, (ast.List, ast.Tuple, ast.Set)):
+                out += source.elts
+        return out
+
+    def follow(expr, at: ast.AST) -> None:
+        """Collect the literals `expr`, used at node `at`, can stand for."""
+        if isinstance(expr, ast.Constant):
+            if isinstance(expr.value, str) and _ARG_FILE_RE.search(expr.value) and "\n" not in expr.value:
+                found.append(expr.value)
+            return
+        if isinstance(expr, ast.Call) and _call_name(expr) == "Path" and len(expr.args) == 1:
+            return follow(expr.args[0], at)
+        if not isinstance(expr, ast.Name):
+            return
+        node, where = at, scope(at)
+        while node in parent and node is not where:
+            node = parent[node]
+            if not isinstance(node, (ast.For, ast.AsyncFor)):
+                continue
+            target = node.target
+            names = target.elts if isinstance(target, (ast.Tuple, ast.List)) else [target]
+            for i, one in enumerate(names):
+                if isinstance(one, ast.Name) and one.id == expr.id:
+                    if (expr.id, id(node)) in seen:
+                        return
+                    seen.add((expr.id, id(node)))
+                    for row in rows(node.iter, where):
+                        if one is target:
+                            follow(row, node)
+                        elif isinstance(row, (ast.Tuple, ast.List)) and i < len(row.elts):
+                            follow(row.elts[i], node)
+                    return
+        if (expr.id, id(where)) in seen:
+            return
+        seen.add((expr.id, id(where)))
+        for value, node in values(expr.id, where):
+            follow(value, node)
+
+    def is_write_mode(args: list, call: ast.Call) -> bool:
+        mode = args[0] if args else next((k.value for k in call.keywords if k.arg == "mode"), None)
+        return isinstance(mode, ast.Constant) and bool(re.fullmatch(_PY_MODE, str(mode.value)))
+
+    try:
+        for call in calls.get("open", []):
+            method = isinstance(call.func, ast.Attribute)
+            if method and is_write_mode(call.args, call):
+                follow(call.func.value, call)
+            elif call.args and is_write_mode(call.args[1:], call):
+                follow(call.args[0], call)
+        for call in calls.get("write_text", []) + calls.get("write_bytes", []):
+            if isinstance(call.func, ast.Attribute):
+                follow(call.func.value, call)
+    except RecursionError:
+        pass  # keep what was found
+    return found
+
+
 def _program_writes(body: str) -> list[str]:
     """Literal project paths one inline python program writes (see python_written_paths)."""
     lines = body.splitlines()
@@ -1010,7 +1149,7 @@ def _program_writes(body: str) -> list[str]:
         m = _PY_ASSIGN_PATH_RE.match(ln)
         if m and m.group(1) in used:
             paths.append(m.group(2))
-    return paths
+    return list(dict.fromkeys(paths + _followed_writes(body)))
 
 
 # node -e "fs.writeFileSync('src/a.js', …)" and PowerShell [IO.File]::WriteAllText($p, …)
@@ -1023,7 +1162,8 @@ def python_written_paths(command: str) -> list[str]:
     """Project files an inline python program writes. A script that edits code
     (`open("src/auth.py", "w").write(s)`) changed files no other rule saw —
     the commonest Opus edit outside Edit/Write. Only literal paths in a program
-    that has a write call count; a write to a computed path is not guessed at."""
+    that has a write call count, on the line itself or one step away (a helper's
+    argument, a loop: _followed_writes); a write to a computed path is not guessed at."""
     # Paths on the write lines themselves, plus literals assigned to a name that a
     # write line uses (`p = Path("src/a.py")` ... `p.write_text(s)`). Every other
     # literal in the program is something it READS — counting those made a script
