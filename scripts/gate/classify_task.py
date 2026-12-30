@@ -182,14 +182,20 @@ _ORG_NAME_RE = re.compile(
     r"(?i)보안\s?(?:부서|팀(?!즈)|소프트웨어)|\bsecurity\s+(?:team|department|software)\b")
 
 
+def _drop_path(m: re.Match) -> str:
+    token, before, after = m.group(0), m.string[max(0, m.start() - 1):m.start()], m.string[m.end():m.end() + 1]
+    # A slash touching Korean text is "or" too ("DB/테이블"), not a path end.
+    name = token.lstrip("/") if "가" <= before <= "힣" else token
+    name = name.rstrip("/") if "가" <= after <= "힣" else name
+    return " | " if _PATH_RE.search(name.rstrip(".:?")) else token
+
+
 def _deep_grounds(text: str) -> str:
     """The part of the prompt whose topic words may arm deep mode and the risk flags."""
     own = _PASTED_RE.sub(" ", text)
     if not own.strip():
         own = text  # nothing but a paste: the paste is the request
-    own = _NAME_TOKEN_RE.sub(
-        lambda m: " | " if _PATH_RE.search(m.group(0).rstrip(".:?")) else m.group(0), own)
-    return _ORG_NAME_RE.sub(" | ", own)
+    return _ORG_NAME_RE.sub(" | ", _NAME_TOKEN_RE.sub(_drop_path, own))
 
 
 def classify_prompt(prompt: str) -> tuple[str, list[str]]:

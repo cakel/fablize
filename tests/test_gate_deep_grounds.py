@@ -31,6 +31,8 @@ for prompt, mode, risks in [
     ("fix the typo in /srv/deploy/readme.txt", "normal", []),
     ("D:/data/.auth 파일을 열어 줘", "quick", []),
     ("update docs/auth.md", "normal", []),
+    ("deploy/ 폴더의 오타를 수정해줘", "normal", []),
+    ("~/lab/deploy/에 있는 오타를 수정해줘", "normal", []),
     ("edit https://example.com/security/faq", "normal", []),
     ("fix the comment in db/migration/0001.sql", "normal", []),
     # an organisation or product, not the task
@@ -59,6 +61,9 @@ for prompt in [
     # a slash that means "or", and a slash command
     "배포/릴리즈 해줘",
     "인증/인가 로직 수정해줘",
+    "DB/테이블 구조를 수정해줘",
+    "개발/production/스테이징 설정을 수정해줘",
+    "테이블/DB 구조를 수정해줘",
     "auth/security review",
     "/deploy",
     # a sentence end is not a file extension
