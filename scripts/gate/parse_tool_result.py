@@ -886,10 +886,33 @@ def _followed_writes(body: str) -> list[str]:
                 return node
         return tree
 
-    def values(name: str, where) -> list[ast.AST]:
-        """What `name` is assigned in this scope, else at module level."""
+    def passed(name: str, where):
+        """[(argument, call)] handed to parameter `name` of `where`; None if it has none."""
+        args = getattr(where, "args", None)
+        positional = [a.arg for a in args.posonlyargs + args.args] if args else []
+        if not args or name not in positional + [a.arg for a in args.kwonlyargs]:
+            return None
+        method = isinstance(parent.get(where), ast.ClassDef)
+        if method and not any(getattr(d, "id", "") == "staticmethod" for d in where.decorator_list):
+            positional = positional[1:]  # self
+        out = []
+        for call in calls.get(getattr(where, "name", ""), []):
+            if isinstance(call.func, ast.Attribute) is not method:
+                continue
+            if name in positional and positional.index(name) < len(call.args):
+                out.append((call.args[positional.index(name)], call))
+            out += [(k.value, call) for k in call.keywords if k.arg == name]
+        return out
+
+    def values(name: str, where) -> list[tuple[ast.AST, ast.AST]]:
+        """[(expression, node it is evaluated at)] for `name`: what this scope assigns and
+        what callers pass; the module's value only when it is neither."""
         hits = assigned.get(name, [])
-        return [a.value for a in hits if scope(a) is where] or [a.value for a in hits if scope(a) is tree]
+        local = [(a.value, a) for a in hits if scope(a) is where]
+        given = passed(name, where)
+        if local or given is not None:
+            return local + (given or [])
+        return [(a.value, a) for a in hits if scope(a) is tree]
 
     def rows(node: ast.AST, where) -> list[ast.AST]:
         """The elements a loop walks; a dict gives (key, value) for .items()."""
@@ -897,7 +920,7 @@ def _followed_writes(body: str) -> list[str]:
         if items:
             node = node.func.value
         out: list[ast.AST] = []
-        for source in (values(node.id, where) if isinstance(node, ast.Name) else [node]):
+        for source in ([v for v, _ in values(node.id, where)] if isinstance(node, ast.Name) else [node]):
             if isinstance(source, ast.Dict):
                 pairs = [(k, v) for k, v in zip(source.keys, source.values) if k is not None]
                 out += [ast.Tuple(elts=[k, v]) for k, v in pairs] if items else [k for k, _ in pairs]
@@ -936,25 +959,8 @@ def _followed_writes(body: str) -> list[str]:
         if (expr.id, id(where)) in seen:
             return
         seen.add((expr.id, id(where)))
-        args = getattr(where, "args", None)
-        positional = [a.arg for a in args.posonlyargs + args.args] if args else []
-        if not args or expr.id not in positional + [a.arg for a in args.kwonlyargs]:
-            for value in values(expr.id, where):
-                follow(value, at)
-            return
-        for value in (a.value for a in assigned.get(expr.id, []) if scope(a) is where):
-            follow(value, at)
-        method = isinstance(parent.get(where), ast.ClassDef)
-        if method and not any(getattr(d, "id", "") == "staticmethod" for d in where.decorator_list):
-            positional = positional[1:]  # self
-        for call in calls.get(getattr(where, "name", ""), []):
-            if isinstance(call.func, ast.Attribute) is not method:
-                continue
-            if expr.id in positional and positional.index(expr.id) < len(call.args):
-                follow(call.args[positional.index(expr.id)], call)
-            for keyword in call.keywords:
-                if keyword.arg == expr.id:
-                    follow(keyword.value, call)
+        for value, node in values(expr.id, where):
+            follow(value, node)
 
     def is_write_mode(args: list, call: ast.Call) -> bool:
         mode = args[0] if args else next((k.value for k in call.keywords if k.arg == "mode"), None)
