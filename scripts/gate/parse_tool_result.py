@@ -782,7 +782,9 @@ def _assigned_value(word: str) -> str:
         word = word[1:-1]
     word = _MKTEMP_RE.sub(lambda m: m.group(1) or "/tmp/mktemp", word)
     if "$(" in word or "`" in word or word.startswith("("):
-        return _UNKNOWN + re.split(r"[)`]", word)[-1].replace('"', "")
+        # What surrounds the command is still known: `/tmp/build-$(date +%s).log`.
+        head = re.split(r"\$\(|`|^\(", word)[0]
+        return (head + _UNKNOWN + re.split(r"[)`]", word)[-1]).replace('"', "")
     return word.replace('"', "")
 
 
@@ -805,7 +807,7 @@ def _assignments(text: str) -> list[tuple[str, list[str]]]:
 
 
 _VAR_RE = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?|\$env:([A-Za-z_][A-Za-z0-9_]*)")
-_CD_RE = re.compile(r"""(?:^|[;&|(\n]\s*)(?:cd|pushd|set-location|sl)\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))""", re.I)
+_CD_RE = re.compile(r"""(?:^|[;&|(\n]\s*)(?:cd|pushd|set-location|sl)\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|)]+))""", re.I)
 
 
 KEEP = object()  # a relative cd: the scratch state does not change
@@ -877,7 +879,7 @@ class _Context:
         ends with it, and one inside quotes is not this shell's."""
         bare = _QUOTED_RE.sub(lambda m: "_" * len(m.group(0)), text)
         events = [(m.start(), m.group(0)) for m in re.finditer(r"[()]", bare)]
-        events += [(m.end(), next(g for g in m.groups() if g)) for m in _CD_RE.finditer(text)
+        events += [(m.start(m.lastindex), m.group(m.lastindex)) for m in _CD_RE.finditer(text)
                    if re.match(r"[;&|(\n\sA-Za-z]", bare[m.start():])]
         out, state, outer = [], False, []
         for pos, what in sorted(events):
@@ -1103,9 +1105,7 @@ def mutated_paths(command: str, project: str | None = None) -> list[str]:
     for segment in _segments(command):
         for _ in range(closing):
             under = outer.pop() if outer else under
-        parens = re.sub(r"[^()]", "", _QUOTED_RE.sub("", segment))
-        while "()" in parens:
-            parens = parens.replace("()", "")
+        parens = _QUOTED_RE.sub("", segment)
         closing = parens.count(")")
         outer.extend([under] * parens.count("("))
         cd = ctx.cd_target(segment.lstrip("( "))

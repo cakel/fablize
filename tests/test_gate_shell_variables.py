@@ -62,6 +62,12 @@ for command, want in [
     ("(cd /tmp/x && ls); rm src/a.py", ["code"]),
     ("(cd /tmp/x && ls); python - <<'E'\nopen('src/a.py', 'w')\nE", ["code"]),
     ("(cd /tmp/x && ls) > src/a.py", ["code"]),
+    ("(cd /tmp/x); python - <<'E'\nopen('src/a.py', 'w')\nE", ["code"]),
+    ("(cd /tmp/x); echo x > src/a.py; rm src/b.md", ["code", "docs"]),
+    ("sed -i '' s/a/b/ src/a.py", ["code", "other"]),  # the BSD form, read as before
+    ("LOG=/tmp/build-$(date +%s).txt; make > $LOG", []),
+    ("LOG=/tmp/build-`date +%s`.txt; make > $LOG", []),
+    ("LOG=out/build-$(date +%s).txt; make > $LOG", ["docs"]),
     ("(cd /tmp/x && echo x > a.py)", []),
     ("(cd /tmp/x && (ls); echo x > a.py; rm b.py)", []),
     ("cd /tmp/x; (cd D:/work/app; ls); echo x > a.py; rm b.py", []),
