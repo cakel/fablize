@@ -936,18 +936,25 @@ def _followed_writes(body: str) -> list[str]:
         if (expr.id, id(where)) in seen:
             return
         seen.add((expr.id, id(where)))
-        for value in values(expr.id, where):
+        args = getattr(where, "args", None)
+        positional = [a.arg for a in args.posonlyargs + args.args] if args else []
+        if not args or expr.id not in positional + [a.arg for a in args.kwonlyargs]:
+            for value in values(expr.id, where):
+                follow(value, at)
+            return
+        for value in (a.value for a in assigned.get(expr.id, []) if scope(a) is where):
             follow(value, at)
-        if isinstance(where, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            params = [a.arg for a in where.args.args]
-            if expr.id in params:
-                i = params.index(expr.id)
-                for call in calls.get(where.name, []):
-                    if i < len(call.args):
-                        follow(call.args[i], call)
-                    for keyword in call.keywords:
-                        if keyword.arg == expr.id:
-                            follow(keyword.value, call)
+        method = isinstance(parent.get(where), ast.ClassDef)
+        if method and not any(getattr(d, "id", "") == "staticmethod" for d in where.decorator_list):
+            positional = positional[1:]  # self
+        for call in calls.get(getattr(where, "name", ""), []):
+            if isinstance(call.func, ast.Attribute) is not method:
+                continue
+            if expr.id in positional and positional.index(expr.id) < len(call.args):
+                follow(call.args[positional.index(expr.id)], call)
+            for keyword in call.keywords:
+                if keyword.arg == expr.id:
+                    follow(keyword.value, call)
 
     def is_write_mode(args: list, call: ast.Call) -> bool:
         mode = args[0] if args else next((k.value for k in call.keywords if k.arg == "mode"), None)
