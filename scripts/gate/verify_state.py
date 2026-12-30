@@ -110,8 +110,8 @@ def _gap(ledger: dict[str, Any]) -> tuple[bool, str]:
             # Temp forms named are only ones is_scratch accepts AND that resolve: not
             # %TEMP% (expanded by neither tool), not $TEMP (unset in Bash on
             # Linux/macOS, so `$TEMP/x` would write to /x).
-            # Only literal forms: `Join-Path $env:TEMP ...` and `${env:TEMP}` are not
-            # recognised, and in PowerShell `/tmp/` is the drive root, not temp.
+            # Only literal forms: `Join-Path $env:TEMP ...` counts only when assigned to a
+            # variable first, `${env:TEMP}` is not recognised, and in PowerShell `/tmp/` is the drive root, not temp.
             # "counts too", said first: Kiro E2E (2026-11-03), 3 of 4 runs read the old
             # "if a write is not part of this project ... those do not count" as "a
             # fixture outside the project does not count" and stopped on that claim.
