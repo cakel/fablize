@@ -57,6 +57,8 @@ for command, want in [
     ('gh pr create --body "$(cat <<\'EOF\'\n- checked with npm run build\nEOF\n)"', []),
     ('git commit -m "npm run build ok"', []),
     ("cd web && npm run build", ["other"]),
+    ('sh -c "npm run build"', ["other"]),
+    ('echo "$(npm run build)"', ["other"]),
     ("# don't\nnpm run build\n# it's", ["other"]),
 ]:
     CHECKS.append((f"kinds {command!r}", kinds(command), want))
@@ -67,7 +69,8 @@ for command, want in [
     ("Remove-Item function:prompt", []),
     ("Remove-Item Env:A,src\\a.py", ["code"]),
     ("Copy-Item a.py docs\\", ["code"]),
-    ("Copy-Item -Recurse a docs\\", ["docs"]),
+    ("Copy-Item a.py,README.md lib\\", ["code", "docs"]),
+    ("Copy-Item -Recurse a docs/", ["docs"]),
 ]:
     CHECKS.append((f"pwsh {command!r}", kinds(command, "PowerShell"), want))
 

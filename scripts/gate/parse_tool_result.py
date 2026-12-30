@@ -956,6 +956,17 @@ def changed_paths(input_data: dict[str, Any]) -> list[str]:
 _PS_NO_FILE_RE = re.compile(r"(?i)^(?:env|function|variable|alias):[^,]*(?:,(?:env|function|variable|alias):[^,]*)*$")
 
 
+_SHELL_C_RE = re.compile(r"(?i)\b(?:(?:ba|z|da)?sh|pwsh|powershell|cmd)(?:\.exe)?\s.*?(?:-\w*c\b|-command\b|/c\b)", re.S)
+
+
+def _executed_text(segment: str) -> str:
+    """The segment without quoted text, which is data (`git commit -m "npm run build ok"`
+    voided a passed check), unless the quotes hold a command: `sh -c "…"`, "$(…)"."""
+    if _SHELL_C_RE.search(segment):
+        return segment
+    return _QUOTED_RE.sub(lambda m: m.group(0) if "$(" in m.group(0) else "_q_", segment)
+
+
 def _inside_dir(sources: list[str], dest: str) -> list[str]:
     """`cp a.py docs/` writes docs/a.py. Named only by its directory, a code file
     copied there read as docs. Files only: a source without an extension may be a tree."""
@@ -1034,7 +1045,7 @@ def mutated_paths(command: str, project: str | None = None) -> list[str]:
             positional = list(args)
             src = path_arg if path_arg else (positional.pop(0) if positional else None)
             dst = dest_arg if dest_arg else (positional.pop(0) if positional else None)
-            into = _inside_dir([src], dst) if src and dst and not re.search(r"(?i)\s-rec", segment) else [dst]
+            into = _inside_dir(src.split(","), dst) if src and dst and not re.search(r"(?i)\s-rec", segment) else [dst]
             args = [p for p in (into if word == "copy-item" else [src, *into]) if p]
         elif word in _PS_CMDLETS:
             args = [path_arg] if path_arg else args[:1]
@@ -1394,8 +1405,7 @@ def _changes(input_data: dict[str, Any]) -> tuple[list[tuple[str, str]], bool]:
     ctx = _Context(command, project)
     written = shell_written_paths(command, project, posix=tool_name != "PowerShell")
     written += script_arg_writes(command, project)
-    # Quoted text is not a command: `git commit -m "npm run build ok"` voided a passed check.
-    builds = any(MUTATING_TOOL_RE.search(_QUOTED_RE.sub("_q_", s)) for s in _segments(command))
+    builds = any(MUTATING_TOOL_RE.search(_executed_text(s)) for s in _segments(command))
     if builds or (command_words(command) & MUTATING_CMDS):
         # Classify what the command names before falling back to "other". Reporting
         # "other" for `cp notes.md docs/notes.md` is a claim about a file the gate
