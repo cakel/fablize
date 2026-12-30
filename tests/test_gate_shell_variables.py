@@ -56,6 +56,12 @@ for command, want in [
     ('L="/tmp/a.py src/b.py"; for f in $L; do echo x > $f; done', ["code"]),
     ('L="/tmp/a.py /tmp/b.py"; for f in $L; do echo x > $f; done', []),
     ('L="/tmp/a b.py"; for f in "$L"; do echo x > "$f"; done', []),
+    ('for f in "/tmp/a b.py"; do echo x > "$f"; done', []),
+    ("for f in '/tmp/a b.py' /tmp/c.py; do echo x > \"$f\"; done", []),
+    ('for f in "/tmp/a b.py" src/c.py; do echo x > "$f"; done', ["code"]),
+    ('for f in "src/a b.py"; do echo x > "$f"; done', ["code"]),
+    ('for f in "$TEMP"/a.py src/"b".py; do echo x > "$f"; done', ["code"]),
+    ('T=/tmp/x; for f in "$T"/a.py "$T/b c.py"; do echo x > "$f"; done', []),
     # a $( … ) inside the cd's own argument does not undo that cd
     ("cd /tmp/x && cd D:/work/app/$(echo src) && rm a.py", ["code"]),
     ("cd /tmp/x && cd D:/work/app/$(basename $(pwd)) && rm a.py", ["code"]),

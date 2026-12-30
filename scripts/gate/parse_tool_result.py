@@ -825,7 +825,7 @@ def _assignments(text: str) -> list[tuple[str, list[str], bool]]:
     for m in _LOOP_VAR_RE.finditer(text):
         items = m.group(2)
         out.append((m.start(), m.group(1), [_UNKNOWN] if "$(" in items or "`" in items
-                    else items.split(), True))
+                    else re.findall(r"""(?:"[^"]*"|'[^']*'|\S)+""", items), True))
     return [entry[1:] for entry in sorted(out, key=lambda t: t[0])]
 
 
