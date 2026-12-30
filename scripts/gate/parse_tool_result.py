@@ -745,6 +745,26 @@ _MAX_VALUES = 64
 _MAX_WORD = 1000  # longer is no path, and an unclosed `$(` would rescan the rest each time
 
 
+_INLINE_MKTEMP_RE = re.compile(_MKTEMP_RE.pattern.lstrip("^"))
+_INLINE_JOIN_RE = re.compile(r"(?i)\(\s*Join-Path\s+(?:-Path\s+)?" + _PS_ARG + r"\s+(?:-ChildPath\s+)?" + _PS_ARG + r"\s*\)")
+
+
+def _resolve_inline(command: str) -> str:
+    """`cd $(mktemp -d)` and `Set-Content (Join-Path $env:TEMP a) x` with the path written
+    out, so the word splitters below see one path where the shell does."""
+    command = _INLINE_MKTEMP_RE.sub(lambda m: m.group(1) or "/tmp/mktemp", command)
+
+    def join(m: re.Match) -> str:
+        # The readers split on blanks even inside quotes; only the kind and place matter.
+        return re.sub(r"\s", "_", "/".join(part.strip("'\"") for part in m.groups()))
+
+    for _ in range(5):  # nested calls, innermost first
+        command, found = _INLINE_JOIN_RE.subn(join, command)
+        if not found:
+            break
+    return command
+
+
 def _shell_word_end(text: str, i: int) -> int:
     """End of the shell word starting at i; quotes and `$( … )` may hold spaces."""
     depth, quote, n = 0, "", min(len(text), i + _MAX_WORD)
@@ -1525,6 +1545,7 @@ def _changes(input_data: dict[str, Any]) -> tuple[list[tuple[str, str]], bool]:
     if tool_name not in SHELL_TOOLS:
         return [], False
     command = _DO_RE.sub(r"\1", _SSH_PAYLOAD_RE.sub("ssh", command_from_input(input_data)))
+    command = _resolve_inline(command)
     ctx = _Context(command, project)
     written = shell_written_paths(command, project, posix=tool_name != "PowerShell")
     written += script_arg_writes(command, project)
