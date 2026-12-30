@@ -162,17 +162,53 @@ def forbids_verification(prompt: str) -> bool:
     return any(_is_order(text, m) for m in FORBID_VERIFY_RE.finditer(text))
 
 
+# Where a topic word is not a ground for deep: inside pasted text, inside a path or
+# file name, inside the name of an organisation or product. Three kinds of place, not a
+# list of phrasings: do not grow this per prompt (docs/DECISIONS.md D2). When unsure
+# the word stays, because a missed deep task is worse than a needless block. Known
+# leftovers: a product name such as "Acme security assessment" is still deep, and
+# "run scripts/deploy.sh" / "fix auth.py" / "approved" under a pasted deploy plan
+# no longer are.
+_PASTED_RE = re.compile(r"(?is)<pasted_content\b[^>]*>.*?</pasted_content\b[^>]*>")
+# ASCII only: Korean text uses the slash as "or" ("배포/릴리즈 해줘").
+_NAME_TOKEN_RE = re.compile(r"[A-Za-z0-9_.~@%+:=$#?&{}/\\-]+")
+# A bare "auth/security" is "or", and a lone "/deploy" is a slash command: both stay.
+_PATH_RE = re.compile(
+    r"\\|://|^(?:~|\.{1,2}|[A-Za-z]:)/|^/[^/]+/|/$|"  # C:\x, URL, ~/x, ./x, C:/x, /a/b, x/
+    r"(?:^|/)\.[A-Za-z]|"                             # .auth, x/.env
+    r"[A-Za-z0-9_-]\.[a-z][a-z0-9]{0,4}$"             # auth.py, x/deploy.yml
+)
+_ORG_NAME_RE = re.compile(
+    r"(?i)보안\s?(?:부서|팀(?!즈)|소프트웨어)|\bsecurity\s+(?:team|department|software)\b")
+
+
+def _drop_path(m: re.Match) -> str:
+    token, before, after = m.group(0), m.string[max(0, m.start() - 1):m.start()], m.string[m.end():m.end() + 1]
+    # A slash touching Korean text is "or" too ("DB/테이블"), not a path end.
+    name = token.lstrip("/") if "가" <= before <= "힣" else token
+    name = name.rstrip("/") if "가" <= after <= "힣" else name
+    return " | " if _PATH_RE.search(name.rstrip(".:?")) else token
+
+
+def _deep_grounds(text: str) -> str:
+    """The part of the prompt whose topic words may arm deep mode and the risk flags."""
+    own = _PASTED_RE.sub(" ", text)
+    if not own.strip():
+        own = text  # nothing but a paste: the paste is the request
+    return _ORG_NAME_RE.sub(" | ", _NAME_TOKEN_RE.sub(_drop_path, own))
+
+
 def classify_prompt(prompt: str) -> tuple[str, list[str]]:
     text = prompt or ""
-    lowered = text.lower()
+    grounds = _deep_grounds(text)
     risks: list[str] = []
-    if "production" in lowered or "배포" in text:
+    if "production" in grounds.lower() or "배포" in grounds:
         risks.append("production")
-    if re.search(r"(?i)\b(db|database|migration|migrate|schema)\b|데이터베이스|마이그레이션", text):
+    if re.search(r"(?i)\b(db|database|migration|migrate|schema)\b|데이터베이스|마이그레이션", grounds):
         risks.append("database")
-    if re.search(r"(?i)\b(auth|secret|token|api[_ -]?key|password)\b|인증|비밀|토큰", text):
+    if re.search(r"(?i)\b(auth|secret|token|api[_ -]?key|password)\b|인증|비밀|토큰", grounds):
         risks.append("secret-or-auth")
-    if re.search(r"(?i)\b(git\s+push|release|publish)\b|릴리즈|배포", text):
+    if re.search(r"(?i)\b(git\s+push|release|publish)\b|릴리즈|배포", grounds):
         risks.append("remote-write")
 
     # Explicit scope beats topic keywords. "배포 절차만 간단히 설명해줘" mentions
@@ -185,7 +221,7 @@ def classify_prompt(prompt: str) -> tuple[str, list[str]]:
     asks_work = bool(NORMAL_RE.search(text) or DEBUG_RE.search(text))
     if NO_EDIT_RE.search(text) or (QUICK_RE.search(text) and not asks_work):
         return "quick", risks
-    if DEEP_RE.search(text) or any(flag in risks for flag in ("production", "database", "remote-write")):
+    if DEEP_RE.search(grounds) or any(flag in risks for flag in ("production", "database", "remote-write")):
         return "deep", risks
     if QUICK_RE.search(text) and not risks and not DEBUG_RE.search(text):
         return "quick", risks
