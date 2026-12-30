@@ -1532,7 +1532,9 @@ def shell_written_paths(command: str, project: str | None = None, posix: bool = 
             if skip_input:
                 skip_input = False
                 continue
-            if set(tok) - set("();&|"):  # `);` arrives as one token
+            # `);` arrives as one token. No token is empty: with posix=False a quoted
+            # empty argument stays `''`, and "" is what shlex ends the line with.
+            if set(tok) - set("();&|"):
                 segment.append(tok)
                 continue
             cd = ctx.cd_target(" ".join(segment))

@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts" / "gate"))
-from parse_tool_result import changed_kinds  # noqa: E402
+from parse_tool_result import changed_kinds, shell_written_paths  # noqa: E402
 
 CHECKS = []
 
@@ -112,6 +112,11 @@ for command, want in [
     ('$p = Join-Path $env:TEMP a.ps1; [IO.File]::WriteAllText($p, "x")', []),
 ]:
     CHECKS.append((command, kinds(command, "PowerShell"), want))
+
+# Read directly: `kinds` also has mutated_paths, which would hide a miss here.
+for empty in ("''", '""'):
+    CHECKS.append((f"sed -i {empty}: the file after an empty argument is still seen",
+                   "src/a.py" in shell_written_paths(f"sed -i {empty} s/a/b/ src/a.py", "D:/work/app"), True))
 
 t = time.time()
 kinds("; ".join(f"A{i}=$A{i - 1}$A{i - 1}; A{i}=x" for i in range(1, 60)) + "; echo x > $A59")
