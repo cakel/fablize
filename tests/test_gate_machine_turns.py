@@ -78,6 +78,8 @@ if is_machine:
     N, U = NOTE % "x" + "\n", "now refactor the parser thoroughly\n"
     for label, text, want in [
         ("one", N, True), ("two", N + N, True), ("with reminder", N + REMINDER, True),
+        ("body quoting an opening tag", NOTE % "the <task-notification> wrapper" + REMINDER, True),
+        ("quoted tag, then user", NOTE % "the <task-notification> wrapper" + "\n" + U, False),
         ("user between notifications", N + U + N, False),
         ("user between reminders", N + REMINDER + U + REMINDER, False),
         ("user before", U + N, False), ("reminder only", REMINDER, False),
@@ -93,6 +95,9 @@ if is_machine:
 t = time.time()
 C.forbids_verification("가" * 12000 + " 명령 실행하지 마")
 check("ban matcher is linear in a long Hangul run", time.time() - t < 1, True)
+t = time.time()
+C.forbids_verification("aB3" * 20000 + "= 명령 실행하지 마")
+check("... and in a long ASCII run", time.time() - t < 1, True)
 
 # One process per prompt answers for both.
 submit = json.loads((REPO / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]["UserPromptSubmit"]

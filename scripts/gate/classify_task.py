@@ -99,7 +99,7 @@ _KO_REPEAT_RE = re.compile(r"같은|다시|\b또\b")
 # "위험한 명령은…" / "배포 명령은…" / "docker 명령은…" / "운영 서버에서 명령…" ban one
 # kind or place of command, not checks.
 # One letter before the ending, not `+`: same yes/no answer, without the quadratic scan.
-_KO_QUALIFIED_RE = re.compile(r"(?:[가-힣](?:인|한|운|는|에서)|배포|마이그레이션|삭제|빌드|설치|셸|쉘|시스템|외부|[A-Za-z][\w-]*)\s*$")
+_KO_QUALIFIED_RE = re.compile(r"(?:[가-힣](?:인|한|운|는|에서)|배포|마이그레이션|삭제|빌드|설치|셸|쉘|시스템|외부|[A-Za-z](?:(?![A-Za-z])[\w-])*)\s*$")
 # A KO subject before the noun describes something else doing it: "CI가 테스트
 # 건너뛰고 초록불 띄워", "make check가 테스트는 실행하지 말고 린트만 돌리는 것 같아".
 _KO_SUBJECT_BEFORE_RE = re.compile(r"[가-힣A-Za-z](?:가|이)\s*$")
@@ -239,7 +239,7 @@ def classify_prompt(prompt: str) -> tuple[str, list[str]]:
 # wrapper counts too, when it is the whole prompt. The body stops at its own closing
 # tag: a lazy `.*?` ran past it over the user's words, and backtracked exponentially.
 MACHINE_SOURCES = {"system", "loop_wakeup", "schedule_wakeup", "poll_event"}
-_WRAPPER = r"<{0}>(?:(?!</?{0}>).)*</{0}>\s*"
+_WRAPPER = r"<{0}>(?:(?!</{0}>).)*</{0}>\s*"
 _MACHINE_RE = re.compile(r"(?s)\s*(?:" + _WRAPPER.format("task-notification") + r")+(?:"
                          + _WRAPPER.format("system-reminder") + r")*")
 
