@@ -53,6 +53,9 @@ for command, want in [
     ("for f in a.md src/b.py; do sed -i s/a/b/ $f; done", ["code", "docs"]),
     ("cd /tmp/w; for d in /d/work/app/src; do cd $d; echo x > a.py; done", ["code"]),
     ("cd /tmp/w; for d in /tmp/w /d/work/app/src; do cd $d; echo x > a.py; done", ["code"]),
+    ('L="/tmp/a.py src/b.py"; for f in $L; do echo x > $f; done', ["code"]),
+    ('L="/tmp/a.py /tmp/b.py"; for f in $L; do echo x > $f; done', []),
+    ('L="/tmp/a b.py"; for f in "$L"; do echo x > "$f"; done', []),
     # the same without a variable
     ("cd $(mktemp -d); echo x > a.py", []),
     ('cd "$(mktemp -d)" && echo x > a.py && rm b.py', []),

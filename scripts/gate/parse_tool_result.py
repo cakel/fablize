@@ -810,9 +810,10 @@ def _assigned_value(word: str) -> str:
     return word.replace('"', "")
 
 
-def _assignments(text: str) -> list[tuple[str, list[str]]]:
-    """(name, values) for each assignment and `for` loop, in text order."""
-    out: list[tuple[int, str, list[str]]] = []
+def _assignments(text: str) -> list[tuple[str, list[str], bool]]:
+    """(name, values, is a loop) for each assignment and `for` loop, in text order. Loop
+    items keep their quotes: an unquoted `$L` is split into words once expanded."""
+    out: list[tuple[int, str, list[str], bool]] = []
     for m in _ASSIGN_RE.finditer(text):
         join = _JOIN_PATH_RE.match(text, m.end())
         if join:
@@ -820,12 +821,12 @@ def _assignments(text: str) -> list[tuple[str, list[str]]]:
         else:
             value = _assigned_value(text[m.end():_shell_word_end(text, m.end())])
         if value:
-            out.append((m.start(), m.group(1), [value]))
+            out.append((m.start(), m.group(1), [value], False))
     for m in _LOOP_VAR_RE.finditer(text):
         items = m.group(2)
         out.append((m.start(), m.group(1), [_UNKNOWN] if "$(" in items or "`" in items
-                    else [t.strip("'\"") for t in items.split()]))
-    return [(name, values) for _, name, values in sorted(out, key=lambda t: t[0])]
+                    else items.split(), True))
+    return [entry[1:] for entry in sorted(out, key=lambda t: t[0])]
 
 
 _VAR_RE = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?|\$env:([A-Za-z_][A-Za-z0-9_]*)")
@@ -849,9 +850,12 @@ class _Context:
         text = _strip_heredocs(command)
         self.project = project
         self.env: dict[str, list[str]] = {}
-        for name, words in _assignments(text):
+        for name, words, loop in _assignments(text):
             # Expanded once, with what is known at this point, as the shell does.
-            values = [v for word in words for v in self.values(word)]
+            values = []
+            for word in words:
+                for v in self.values(word.strip("'\"") if loop else word):
+                    values += v.split() if loop and word[0] not in "'\"" and v != _UNKNOWN else [v]
             self.env[name] = self._capped(self.env.get(name, []) + values)
 
     @staticmethod
