@@ -4,8 +4,8 @@ matching pack discipline as extra context. Smallest matching pack only; overlap
 only when the prompt is genuinely multi-category. Only verified packs are routed.
 
 stdin: JSON {"prompt": ..., "session_id": ...}. stdout: plain-text context, only
-when a signal matches. Always exits 0. Called by router.sh (Claude Code) and
-imported by kiro.py (Kiro CLI), so it needs no shell of its own.
+when a signal matches. Always exits 0. Imported by gate_prompt.py (Claude Code) and
+kiro.py (Kiro CLI), so it needs no shell of its own. router.sh runs it standalone.
 
 Signals come from classify_task.signals (DEBUG_RE / RENDER_RE), the lists the
 task-mode classifier uses: the router used to miss "근본 원인 찾아서 고쳐줘" /

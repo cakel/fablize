@@ -10,7 +10,7 @@ written, only labels and short matched terms.
 
 | event_type | written by | payload |
 |---|---|---|
-| `router_signal` | `hooks/router.sh` | `signals: [{pack, matched}]` (matched term ≤ 40 chars) |
+| `router_signal` | `hooks/router.py` | `signals: [{pack, matched}]` (matched term ≤ 40 chars). Up to 2.1.1+cakel.15 most of these came from task notifications, not user prompts; later counts exclude them and are not comparable |
 | `stop_block` | `hooks/gate_stop.py` | `mode, change_kinds, stop_blocks, verifications, unverified_change` |
 | `stop_cap_warning` | `hooks/gate_stop.py` | same as `stop_block`, written when the cap lets the turn end |
 | `ftw_block` | `hooks/finish-the-work.sh` (only if registered) | `matched` (promise phrase ≤ 60 chars) |

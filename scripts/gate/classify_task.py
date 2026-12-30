@@ -98,10 +98,11 @@ _IMPERATIVE_HEAD_RE = re.compile(
 _KO_REPEAT_RE = re.compile(r"같은|다시|\b또\b")
 # "위험한 명령은…" / "배포 명령은…" / "docker 명령은…" / "운영 서버에서 명령…" ban one
 # kind or place of command, not checks.
-_KO_QUALIFIED_RE = re.compile(r"(?:[가-힣]+(?:인|한|운|는|에서)|배포|마이그레이션|삭제|빌드|설치|셸|쉘|시스템|외부|[A-Za-z][\w-]*)\s*$")
+# One letter before the ending, not `+`: same yes/no answer, without the quadratic scan.
+_KO_QUALIFIED_RE = re.compile(r"(?:[가-힣](?:인|한|운|는|에서)|배포|마이그레이션|삭제|빌드|설치|셸|쉘|시스템|외부|[A-Za-z][\w-]*)\s*$")
 # A KO subject before the noun describes something else doing it: "CI가 테스트
 # 건너뛰고 초록불 띄워", "make check가 테스트는 실행하지 말고 린트만 돌리는 것 같아".
-_KO_SUBJECT_BEFORE_RE = re.compile(r"[가-힣A-Za-z]+(?:가|이)\s*$")
+_KO_SUBJECT_BEFORE_RE = re.compile(r"[가-힣A-Za-z](?:가|이)\s*$")
 # Specified behavior, not an order: "In dry-run mode, don't execute commands",
 # "플래그가 있으면 명령 실행하지 말고", "…린트만 하게 설정해줘", "…돌게 해줘".
 _CONDITION_RE = re.compile(r"(?i)dry[- ]?run|\bmode\b|모드|\bwhen\b|\bif\b|일\s*때|경우|면\s*$")
@@ -228,6 +229,24 @@ def classify_prompt(prompt: str) -> tuple[str, list[str]]:
     if asks_work:
         return "normal", risks
     return "quick", risks
+
+
+# Machine-injected turns (task notifications, auto-continuation, peer messages,
+# wakeups) continue the CURRENT task. Treated as new user prompts they reset the
+# ledger and reclassified a notification's text, so a deep turn's change made before
+# a background result arrived was never gated. `source` alone does not catch them:
+# in recorded sessions notifications still changed the mode, so the harness's own
+# wrapper counts too, when it is the whole prompt. The body stops at its own closing
+# tag: a lazy `.*?` ran past it over the user's words, and backtracked exponentially.
+MACHINE_SOURCES = {"system", "loop_wakeup", "schedule_wakeup", "poll_event"}
+_WRAPPER = r"<{0}>(?:(?!</?{0}>).)*</{0}>\s*"
+_MACHINE_RE = re.compile(r"(?s)\s*(?:" + _WRAPPER.format("task-notification") + r")+(?:"
+                         + _WRAPPER.format("system-reminder") + r")*")
+
+
+def is_machine_prompt(data: dict) -> bool:
+    prompt = str(data.get("prompt") or data.get("user_prompt") or "")
+    return str(data.get("source") or "") in MACHINE_SOURCES or bool(_MACHINE_RE.fullmatch(prompt))
 
 
 def signals(prompt: str) -> list[tuple[str, str]]:

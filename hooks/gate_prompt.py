@@ -3,6 +3,10 @@
 
 Classifies the new prompt's task mode and resets the per-prompt ledger so the
 Stop gate judges only this turn's evidence. Fails open (emits {} on any error).
+
+Run as a script it also answers for the pack router (hooks/router.py): one Python
+start per prompt instead of two bash-and-Python chains side by side. kiro.py calls
+route() and main() itself, so main() alone never routes.
 """
 
 from __future__ import annotations
@@ -17,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts" / "gat
 
 from ledger import add_unique, emit_json, load_ledger, read_stdin_json, update_ledger
 from classify_task import (NO_EDIT_RE, QUICK_RE, _ASKS_CHECK_RE, classify_prompt, context_for_mode,
-                           forbids_verification)
+                           forbids_verification, is_machine_prompt)
 
 
 def _version_key(value: str) -> tuple[int, ...]:
@@ -147,23 +151,26 @@ def stale_setup_notice() -> str:
     )
 
 
-# Machine-injected turns (task notifications, auto-continuation, peer messages,
-# wakeups) continue the CURRENT task. Treated as new user prompts they reset the
-# ledger and reclassified a notification's text — usually to quick — so a deep
-# turn's change made before a background result arrived was never gated.
-MACHINE_SOURCES = {"system", "loop_wakeup", "schedule_wakeup", "poll_event"}
+_routed = ""  # the router's text, kept at module level so a gate failure cannot lose it
 
 
-def main() -> int:
+def _with_routed(context: str) -> str:
+    return "\n".join(t for t in (_routed, context) if t)
+
+
+def main(route=None) -> int:
+    global _routed
     input_data = read_stdin_json()
     prompt = str(input_data.get("prompt") or input_data.get("user_prompt") or "")
-    if str(input_data.get("source") or "") in MACHINE_SOURCES:
+    if is_machine_prompt(input_data):
         ledger = load_ledger(input_data)
         mode = ledger.get("task_mode") or "quick"
         emit_json({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
                                           "additionalContext": context_for_mode(mode, list(ledger.get("risk_flags") or []),
                                                                                 ledger.get("verify_forbidden") is True)}})
         return 0
+    if route:
+        _routed = route(prompt, str(input_data.get("session_id") or ""))
     mode, risks = classify_prompt(prompt)
     own_mode = mode
     forbidden = forbids_verification(prompt)
@@ -221,7 +228,7 @@ def main() -> int:
         {
             "hookSpecificOutput": {
                 "hookEventName": "UserPromptSubmit",
-                "additionalContext": context,
+                "additionalContext": _with_routed(context),
             }
         }
     )
@@ -230,7 +237,14 @@ def main() -> int:
 
 if __name__ == "__main__":
     try:
-        raise SystemExit(main())
+        from router import route as _route
+    except Exception:  # noqa: BLE001 — the gate works without the router
+        _route = None
+    try:
+        raise SystemExit(main(_route))
     except Exception as exc:  # noqa: BLE001 — fail open, never block on our own bug
-        emit_json({"systemMessage": f"fablize gate prompt hook failed open: {exc}"})
+        out = {"systemMessage": f"fablize gate prompt hook failed open: {exc}"}
+        if _routed:
+            out["hookSpecificOutput"] = {"hookEventName": "UserPromptSubmit", "additionalContext": _routed}
+        emit_json(out)
         raise SystemExit(0)
