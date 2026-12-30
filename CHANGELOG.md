@@ -5,6 +5,35 @@ Format follows [Keep a Changelog](https://keepachangelog.com/); versioning is [S
 
 ## [Unreleased]
 
+## [2.1.1+cakel.16] — 2026-12-30
+
+### Changed
+
+- **One hook process per prompt** (#50). `gate_prompt.py` calls the router itself and
+  `hooks.json` registers a single `UserPromptSubmit` hook. Median time per prompt on one
+  Windows machine: 942 ms → 517 ms. If the gate fails open, the router text is still
+  delivered.
+
+### Fixed
+
+- **Background-task notifications no longer count as a new user prompt** (#50). Words in
+  an agent's report armed `deep` on a normal turn, "Done." disarmed a deep turn with an
+  unverified edit, and the router packs were injected again. The turn now continues, and
+  so does its block cap. `router_signal` counts from before are not comparable.
+- **Topic words in paths, organisation names and pasted text no longer arm `deep`**
+  (#49). A folder named `x-deploy`, a `.auth` file, "the security team" or a pasted log
+  was enough. When unsure the word still counts.
+- **Small misreads of check results and changed files** (#51), among them a unittest
+  `FAILED (failures=1)` in piped output and a verdict split by colour codes.
+- **Inline Python edits that were missed are changes** (#52): `r+b`, `wt` and
+  `Path(p).open("w")`, and a path that reaches the write through a helper's argument, an
+  assignment or a loop. Such a script's own `assert` no longer verifies its edit.
+- **A path in a shell variable is judged by every value the variable is given** (#53).
+  Scratch files reached through `mktemp`, `cygpath`, `Join-Path $env:TEMP` or a loop are
+  no longer changes, with or without a variable. No longer missed:
+  `X=src/a.py; echo > $X; X=/tmp/b`, commands after `do`, and a write that follows a
+  `( cd /tmp/x … )` subshell.
+
 ## [2.1.1+cakel.15] — 2026-11-19
 
 ### Fixed
