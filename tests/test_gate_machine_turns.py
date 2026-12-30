@@ -93,7 +93,7 @@ if is_machine:
 
 # The ban matcher was quadratic in an unbroken Hangul run, against a 30 s hook timeout.
 t = time.time()
-C.forbids_verification("가" * 12000 + " 명령 실행하지 마")
+C.forbids_verification("가" * 40000 + " 명령 실행하지 마")
 check("ban matcher is linear in a long Hangul run", time.time() - t < 1, True)
 t = time.time()
 C.forbids_verification("aB3" * 20000 + "= 명령 실행하지 마")
