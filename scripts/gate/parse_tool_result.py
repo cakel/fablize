@@ -158,14 +158,18 @@ VERDICT_FAILURE_RE = re.compile(
 VERDICT_FAILURE_CS_RE = re.compile(
     r"--- FAIL:|\bFAIL\t|\bFAIL\s+\S+\s+[\d.]+s\b|\berror TS\d+|\u2716 \d+ problems?|"
     r"\bFound [1-9]\d* errors?\b|test result: FAILED|\berror\[E\d{4}\]|\bFAILED tests?/|"
-    r"\b[1-9]\d* problems? \([1-9]\d* errors?"
+    r"\b[1-9]\d* problems? \([1-9]\d* errors?|"
+    # unittest. A later OK wins: before/after and mutation runs print both.
+    r"\bFAILED \([^)\n]*(?:failures|errors|unexpected successes)=[1-9](?!.*\bOK\b)"
 )
 # Generic shell errors can come from any segment of a chained line, so they
 # only count when no success summary follows them (see exit_success).
 FAILURE_RE = re.compile(
     r"(?i)(command not found|no such file or directory|differ: (?:byte|char)|"
     r"exit code [1-9]|exited with code [1-9]|exit status [1-9]|"
-    r"\b[1-9][0-9]*\s+errors?\b|"
+    r"\b[1-9][0-9]*\s+errors?\b(?!\s*[=:]\s*0\b)|"  # not `covered=9 errors=0`
+    # Here, not in the verdict tier: `python3 -m pytest || python -m pytest` may still pass.
+    r"\bno module named '?(?:pytest|unittest|mypy|ruff|tox|nox|pylint|flake8)\b|"
     r"traceback \(most recent call last\))"
 )
 SUCCESS_RE = re.compile(r"(?i)\b(passed|success|succeeded|0 failed|build completed|done|valid)\b")
@@ -396,7 +400,8 @@ def status_text(input_data: dict[str, Any], chars: int = 400) -> str:
                 walk(child)
 
     walk(input_data.get("tool_response", input_data))
-    joined = " ".join(parts)[-(chars * 4):]
+    # Colour codes split a verdict: `ESC[31m1ESC[0m failed`.
+    joined = re.sub(r"\x1b\[[0-9;]*m", "", " ".join(parts))[-(chars * 4):]
     return redact(joined, chars * 4)[-chars:]
 
 
@@ -946,6 +951,30 @@ def changed_paths(input_data: dict[str, Any]) -> list[str]:
     return paths
 
 
+# PowerShell drives that hold no files, so `Remove-Item Env:MODE` changes none. Every
+# item of a comma list must be on one: `Env:A,src\\a.py` deletes a file.
+_PS_NO_FILE_RE = re.compile(r"(?i)^(?:env|function|variable|alias):[^,]*(?:,(?:env|function|variable|alias):[^,]*)*$")
+
+
+_SHELL_C_RE = re.compile(r"(?i)\b(?:(?:ba|z|da)?sh|pwsh|powershell|cmd)(?:\.exe)?\s.*?(?:-\w*c\b|-command\b|/c\b)", re.S)
+
+
+def _executed_text(segment: str) -> str:
+    """The segment without quoted text, which is data (`git commit -m "npm run build ok"`
+    voided a passed check), unless the quotes hold a command: `sh -c "…"`, "$(…)"."""
+    if _SHELL_C_RE.search(segment):
+        return segment
+    return _QUOTED_RE.sub(lambda m: m.group(0) if "$(" in m.group(0) else "_q_", segment)
+
+
+def _inside_dir(sources: list[str], dest: str) -> list[str]:
+    """`cp a.py docs/` writes docs/a.py. Named only by its directory, a code file
+    copied there read as docs. Files only: a source without an extension may be a tree."""
+    if not (dest.endswith(("/", "\\")) or dest in {".", ".."}) or not all(_ARG_FILE_RE.search(s) for s in sources):
+        return [dest]
+    return [dest.rstrip("/\\") + "/" + re.split(r"[\\/]", s)[-1] for s in sources]
+
+
 def mutated_paths(command: str, project: str | None = None) -> list[str]:
     """The operands of each mutating segment — what the command actually touches.
 
@@ -1016,14 +1045,20 @@ def mutated_paths(command: str, project: str | None = None) -> list[str]:
             positional = list(args)
             src = path_arg if path_arg else (positional.pop(0) if positional else None)
             dst = dest_arg if dest_arg else (positional.pop(0) if positional else None)
-            args = [p for p in ([dst] if word == "copy-item" else [src, dst]) if p]
+            into = _inside_dir(src.split(","), dst) if src and dst and not re.search(r"(?i)\s-rec", segment) else [dst]
+            args = [p for p in (into if word == "copy-item" else [src, *into]) if p]
         elif word in _PS_CMDLETS:
             args = [path_arg] if path_arg else args[:1]
-        elif word == "cp" and len(args) > 1:
-            args = args[-1:]  # a copy writes its destination; the sources are read
+        elif word in {"cp", "mv"} and len(args) > 1:
+            # -r/-a move trees and -t puts the destination first: leave those as named.
+            special = re.search(r"\s(?:-[a-zA-Z]*[rRat]|--(?:rec|arch|target))", segment)
+            into = args[-1:] if special else _inside_dir(args[:-1], args[-1])
+            # a copy writes its destination; the sources are read
+            args = into if word == "cp" else args[:-1] + into
         # A cd-relative scratch operand is kept as a scratch marker, not dropped: an
         # empty list means "changed something unnamed" and would read as `other`.
         operands.extend("/dev/null" if (under and ctx.scratch(a, True)) or
+                        (word in _PS_CMDLETS and _PS_NO_FILE_RE.match(a)) or
                         (word in {"rm", "remove-item"} and _GENERATED_RE.search(a)) else a for a in args)
     return operands
 
@@ -1370,7 +1405,8 @@ def _changes(input_data: dict[str, Any]) -> tuple[list[tuple[str, str]], bool]:
     ctx = _Context(command, project)
     written = shell_written_paths(command, project, posix=tool_name != "PowerShell")
     written += script_arg_writes(command, project)
-    if MUTATING_TOOL_RE.search(command) or (command_words(command) & MUTATING_CMDS):
+    builds = any(MUTATING_TOOL_RE.search(_executed_text(s)) for s in _segments(command))
+    if builds or (command_words(command) & MUTATING_CMDS):
         # Classify what the command names before falling back to "other". Reporting
         # "other" for `cp notes.md docs/notes.md` is a claim about a file the gate
         # never looked at: it says a non-docs thing changed when only Markdown moved,
