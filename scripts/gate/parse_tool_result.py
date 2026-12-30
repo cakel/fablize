@@ -1269,7 +1269,9 @@ def mutated_paths(command: str, project: str | None = None) -> list[str]:
     for segment in _segments(command):
         for _ in range(closing):
             under = outer.pop() if outer else under
-        parens = _QUOTED_RE.sub("", segment)
+        parens, found = _QUOTED_RE.sub("", segment), 1
+        while found:  # a whole `$( … )` in an argument is not a subshell around the cd
+            parens, found = re.subn(r"\$\([^()]*\)", "", parens)
         closing = parens.count(")")
         outer.extend([under] * parens.count("("))
         cd = ctx.cd_target(segment.lstrip("( "))
